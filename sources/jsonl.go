@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"strings"
@@ -17,7 +18,7 @@ import (
 func StreamJSONLRecords(config *models.StreamConfig) error {
 	url := config.URL
 
-	var scanner *bufio.Scanner
+	var reader *bufio.Reader
 
 	switch {
 	case strings.HasPrefix(url, "http"):
@@ -26,7 +27,7 @@ func StreamJSONLRecords(config *models.StreamConfig) error {
 			return fmt.Errorf("http.Get failed: %w", err)
 		}
 		defer response.Body.Close()
-		scanner = bufio.NewScanner(response.Body)
+		reader = bufio.NewReader(response.Body)
 
 	default:
 		file, err := os.Open(url)
@@ -34,32 +35,31 @@ func StreamJSONLRecords(config *models.StreamConfig) error {
 			return fmt.Errorf("os.Open failed: %w", err)
 		}
 		defer file.Close()
-		scanner = bufio.NewScanner(file)
+		reader = bufio.NewReader(file)
 	}
 
-	// Stream records
-	for scanner.Scan() {
-		line := scanner.Bytes()
-
-		// Make a copy of the line data to avoid data races
-		lineCopy := make([]byte, len(line))
-		copy(lineCopy, line)
-
-		record := make(map[string]interface{})
-		if err := json.Unmarshal(lineCopy, &record); err != nil {
-			log.WithFields(log.Fields{
-				"error": err,
-				"url":   url,
-			}).Warn("jsonl record decode failed; not emitting")
-			continue
+	// Read one complete record at a time, including lines larger than
+	// bufio.Scanner's token limit and a final line without a newline.
+	for {
+		line, err := reader.ReadBytes('\n')
+		if err != nil && err != io.EOF {
+			return fmt.Errorf("error scanning JSONL: %w", err)
 		}
 
-		lib.ExtractedChan <- record
-	}
+		if len(line) > 0 {
+			var record map[string]interface{}
+			if err := json.Unmarshal(line, &record); err != nil {
+				log.WithFields(log.Fields{
+					"error": err,
+					"url":   url,
+				}).Warn("jsonl record decode failed; not emitting")
+			} else {
+				lib.ExtractedChan <- record
+			}
+		}
 
-	if err := scanner.Err(); err != nil {
-		return fmt.Errorf("error scanning JSONL: %w", err)
+		if err == io.EOF {
+			return nil
+		}
 	}
-
-	return nil
 }
