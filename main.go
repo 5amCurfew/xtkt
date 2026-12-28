@@ -10,7 +10,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var version = "0.8.5"
+var version = "0.9.0"
 var discover bool = false
 var refresh bool = false
 
